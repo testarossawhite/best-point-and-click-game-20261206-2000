@@ -11,7 +11,7 @@
 // output bytes, because nothing here reads the clock, the network, or
 // any environment variable besides the output directory itself.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,19 @@ function refusalLines(err) {
   return lines.join('\n');
 }
 
+/** Every file under `dir` readable by any user (0644), every directory 0755. */
+function chmodOutputTree(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      chmodSync(p, 0o755);
+      chmodOutputTree(p);
+    } else if (entry.isFile()) {
+      chmodSync(p, 0o644);
+    }
+  }
+}
+
 function main() {
   // Never wipe the repository itself: a mis-set MAKEFUN_OUTPUT_DIR
   // pointing inside the repo would delete the game it hands in.
@@ -96,8 +109,12 @@ function main() {
   }
 
   // Start clean: a stale file from an earlier run must never ride along.
-  if (existsSync(OUT)) rmSync(OUT, { recursive: true, force: true });
+  // The output directory itself is a mount point the grader owns: never
+  // remove, rename or chmod it — clear only the entries inside it.
   mkdirSync(OUT, { recursive: true });
+  for (const name of readdirSync(OUT)) {
+    rmSync(join(OUT, name), { recursive: true, force: true });
+  }
 
   const gameSrc = join(HERE, 'game');
   const shotsSrc = join(HERE, 'screenshots');
@@ -106,6 +123,9 @@ function main() {
 
   cpSync(gameSrc, join(OUT, 'game'), { recursive: true });
   cpSync(shotsSrc, join(OUT, 'screenshots'), { recursive: true });
+  // The grader reads /output as another user: copied files keep their
+  // repository mode, so make everything inside it world-readable here.
+  chmodOutputTree(OUT);
 
   let dossier;
   try {
@@ -116,6 +136,7 @@ function main() {
   }
 
   writeFileSync(join(OUT, 'dossier.json'), dossier);
+  chmodSync(join(OUT, 'dossier.json'), 0o644);
   console.log(`handed in: ${treeLine('game', join(OUT, 'game'))}`);
   console.log(`handed in: ${treeLine('screenshots', join(OUT, 'screenshots'))}`);
   console.log(`dossier.json: ${dossier.length.toLocaleString('en-US')} bytes, sha256 ${sha256(dossier)}`);
